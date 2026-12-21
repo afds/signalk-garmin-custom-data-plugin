@@ -1,0 +1,159 @@
+const { expect } = require('chai')
+const EventEmitter = require('events')
+const { encodeFrame, varint, formatFor, toActisense } = require('../dist/frame')
+const plugin = require('../dist/').default
+const { currentItem } = require('../dist/')
+
+const hex = a => a.map(b => b.toString(16).padStart(2, '0')).join(' ')
+
+describe('frame', () => {
+  it('varint', () => {
+    expect(varint(0)).to.eql([0])
+    expect(varint(127)).to.eql([0x7f])
+    expect(varint(300)).to.eql([0xac, 0x02])
+    expect(varint(0xffffffff)).to.have.length(5)
+  })
+
+  it('speed with label, frame layout', () => {
+    const f = encodeFrame(3, 5, 'speed', 'targ bsp')
+    expect(hex(f.slice(0, 12))).to.equal('e5 98 9c 17 02 02 05 01 03 0e 03 04')
+    expect(Buffer.from(f.slice(12, 16)).readFloatLE()).to.equal(5)
+    expect(hex(f.slice(16))).to.equal('11 00 19 0c 27 0a 54 41 52 47 20 42 53 50 00 00')
+    expect(f).to.have.length(12 + 4 + 2 + 2 + 12)
+  })
+
+  it('value only: byte 6 = 04, no label', () => {
+    const f = encodeFrame(0, 1, 'distance', null)
+    expect(f[6]).to.equal(4)
+    expect(f).to.have.length(20)
+    expect(f[19]).to.equal(0x0a)
+  })
+
+  it('signed angle is zigzag degrees normalised to ±180', () => {
+    const f = encodeFrame(0, -Math.PI / 4, 'angle', null) // -45 -> zigzag 89
+    expect(hex(f.slice(9, 13))).to.equal('0b 06 01 59')
+    expect(encodeFrame(0, (190 * Math.PI) / 180, 'angle', null).slice(11, 14)).to.eql([2, 0xd3, 0x02]) // -170 -> zigzag 339
+  })
+
+  it('bearing and percent are rounded uvarints', () => {
+    expect(encodeFrame(0, (359.6 * Math.PI) / 180, 'bearing', null).slice(10, 13)).to.eql([5, 1, 0])
+    expect(encodeFrame(0, 0.953, 'percent', null).slice(10, 13)).to.eql([5, 1, 95])
+  })
+
+  it('negative percent keeps its sign as a unitless float', () => {
+    const f = encodeFrame(0, -0.12, 'percent', null)
+    expect(f[10]).to.equal(3)
+    expect(Buffer.from(f.slice(12, 16)).readFloatLE()).to.equal(-12)
+    expect(f[19]).to.equal(0x03)
+  })
+
+  it('duration: seconds uvarint, negative as float -m.ss', () => {
+    expect(encodeFrame(0, 300.4, 'duration', null).slice(10, 14)).to.eql([5, 2, 0xac, 0x02])
+    const neg = encodeFrame(0, -150, 'duration', null)
+    expect(neg[10]).to.equal(3)
+    expect(Buffer.from(neg.slice(12, 16)).readFloatLE()).to.be.closeTo(-2.3, 1e-6)
+    expect(neg[19]).to.equal(0x03)
+  })
+
+  it('formatFor units', () => {
+    expect(formatFor('m/s')).to.equal('speed')
+    expect(formatFor('ratio')).to.equal('percent')
+    expect(formatFor(undefined)).to.equal('number')
+  })
+
+  it('actisense string', () => {
+    expect(toActisense([0xe5, 0x98]).split(',').slice(1)).to.eql(['7', '126720', '0', '255', '2', 'e5', '98'])
+  })
+})
+
+describe('plugin', () => {
+  it('shows both items when polling is configured slower than rotation', () => {
+    const { timers } = require('node:test').mock
+    const sent = []
+    const p = plugin({
+      getSelfPath: () => ({ value: 1 }),
+      emit: (_, frame) => sent.push(frame),
+      setPluginStatus: () => {},
+    })
+    timers.enable({ apis: ['Date', 'setInterval'], now: 0 })
+    try {
+      p.start({ updateInterval: 2000, slots: [{ slot: 0, rotateSeconds: 1, items: [{ path: 'a' }, { path: 'b' }] }] })
+      timers.tick(1000)
+      timers.tick(1000)
+      expect(sent).to.have.length(2)
+      expect(sent[0]).not.to.equal(sent[1])
+    } finally {
+      p.stop()
+      timers.reset()
+    }
+  })
+
+  it('rotates items on wall-clock time', () => {
+    expect(currentItem(['a', 'b'], 10, 0)).to.equal('a')
+    expect(currentItem(['a', 'b'], 10, 10000)).to.equal('b')
+    expect(currentItem(['a', 'b'], 10, 20000)).to.equal('a')
+    expect(currentItem([], 10, 0)).to.equal(undefined)
+  })
+
+  it('sends label first, then value only, skips unchanged, rejects duplicate slots', async () => {
+    const app = new EventEmitter()
+    const sent = []
+    app.on('nmea2000out', m => sent.push(m.split(',')))
+    app.setPluginStatus = () => {}
+    let err
+    app.setPluginError = e => { err = e }
+    const values = { 'performance.targetSpeed': 4 }
+    app.getSelfPath = p => (p in values ? { value: values[p] } : undefined)
+    app.getMetadata = () => ({ units: 'm/s' })
+
+    const p = plugin(app)
+    // 'missing' has no value, so rotation must skip it and keep showing targetSpeed
+    p.start({ updateInterval: 500, slots: [{ slot: 2, rotateSeconds: 0.25, items: [{ path: 'missing' }, { path: 'performance.targetSpeed', label: 'TBS' }] }, { slot: 5, items: [{ path: 'missing' }] }] })
+    await new Promise(r => setTimeout(r, 1100))
+    values['performance.targetSpeed'] = 5
+    await new Promise(r => setTimeout(r, 550))
+    p.stop()
+
+    expect(sent).to.have.length(2) // initial with label, unchanged tick skipped, then changed value
+    expect(sent[0][2]).to.equal('126720')
+    expect(sent[0][6 + 6]).to.equal('05')
+    expect(sent[1][6 + 6]).to.equal('04')
+    expect(sent[0][6 + 8]).to.equal('02')
+
+    p.start({ slots: [{ slot: 1, items: [{ path: 'a' }] }, { slot: 1, items: [{ path: 'b' }] }] })
+    expect(err).to.match(/Slot 1/)
+    p.stop()
+  })
+
+  it('rejects bad slots, paths and formats instead of throwing in the timer', () => {
+    let err
+    const app = { setPluginError: e => { err = e }, setPluginStatus: () => {} }
+    const p = plugin(app)
+    for (const slots of [
+      [{ slot: 300, items: [{ path: 'a' }] }],
+      [{ slot: 1.5, items: [{ path: 'a' }] }],
+      [{ slot: 1, items: [{ label: 'x' }] }],
+      [{ slot: 1, items: [{ path: 'a', format: 'knots' }] }],
+    ]) {
+      err = undefined
+      p.start({ slots })
+      p.stop()
+      expect(err, JSON.stringify(slots)).to.be.a('string')
+    }
+  })
+
+  it('auto format uses live meta units before getMetadata', async () => {
+    const app = new EventEmitter()
+    const sent = []
+    app.on('nmea2000out', m => sent.push(m.split(',')))
+    app.setPluginStatus = () => {}
+    app.setPluginError = () => {}
+    app.getSelfPath = () => ({ value: 0.7, meta: { units: 'rad' } })
+    app.getMetadata = () => undefined
+    const p = plugin(app)
+    p.start({ updateInterval: 500, slots: [{ slot: 3, items: [{ path: 'performance.targetAngle' }] }] })
+    await new Promise(r => setTimeout(r, 600))
+    p.stop()
+    expect(sent[0][6 + 10]).to.equal('06') // zigzag = angle
+  })
+})

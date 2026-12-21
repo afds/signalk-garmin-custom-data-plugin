@@ -1,0 +1,50 @@
+# Garmin Custom Data
+
+Signal K plugin that sends any `vessels.self` path to Garmin custom data fields (GNX 120/130, GMI 20, GPSMAP)
+using Garmin's proprietary PGN 126720.
+
+## Configuration
+
+Each entry in **Slots** is one Garmin custom data field (0–18) with one or more **items**:
+
+- one item: the slot always shows that path;
+- several items: the slot alternates between them every `rotateSeconds`. The label changes with the item.
+  Items whose path has no value are skipped.
+  Rotation follows wall-clock time, so slots with the same period and item count switch together (a "group").
+
+Per item: `path`, `label` (max 10 characters, upper-cased), `format` (`auto` uses the path's units).
+
+| format | sent as | SK units |
+|---|---|---|
+| distance | float m, fmt 0x0A | m |
+| speed | float m/s, 0x0C | m/s |
+| angle | signed whole degrees ±180, 0x08 | rad |
+| bearing | whole degrees 0–359, 0x07 | rad |
+| percent | whole %, 0x11 | ratio |
+| temperature | float °C, 0x09 | K |
+| pressure | float Pa, 0x0D | Pa |
+| voltage | float V, 0x10 | V |
+| duration | whole seconds (mod 24 h), 0x15; negative: unitless float -m.ss, 0x03 | s |
+| number | float, unitless 0x03 | anything else |
+
+Missing or non-numeric values are not sent. Unchanged values are resent every 5 s; labels every 10 s.
+
+## Defaults
+
+| Slot | Path(s) | Why |
+|---|---|---|
+| 0 | `navigation.racing.distanceStartline` ⇄ `navigation.racing.timeToBurn` (10 s) | start line, from signalk-racer |
+| 1 | `performance.polarSpeedRatio` | polar % |
+| 2 | `performance.targetSpeed` | target boat speed |
+| 3 | `performance.targetAngle` | target TWA |
+| 4 | `navigation.racing.stbLineBias` | line bias |
+
+None of these exist as standard PGNs a Garmin display understands.
+
+## Disclaimer
+
+This project is an independent demo and is not affiliated with, endorsed by, or connected to Garmin or its subsidiaries. "Garmin" and "GNX" are trademarks of Garmin. Use at your own risk. The authors assume no liability for any damage to equipment or loss of functionality resulting from the use of this software.
+
+## License
+
+Apache-2.0
