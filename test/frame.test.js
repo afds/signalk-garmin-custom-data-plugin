@@ -88,6 +88,38 @@ describe('plugin', () => {
     }
   })
 
+  it('skips stale values, signs from another path, spaces slots apart', () => {
+    const { timers } = require('node:test').mock
+    const sent = []
+    const now = 1e12
+    const nodes = {
+      fresh: { value: 1, timestamp: new Date(now - 1000).toISOString() },
+      stale: { value: 2, timestamp: new Date(now - 11000).toISOString() },
+      twa: { value: 0.7 },
+      awa: { value: -0.5 },
+    }
+    const p = plugin({ getSelfPath: path => nodes[path], emit: (_, f) => sent.push(f), setPluginStatus: () => {} })
+    timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now })
+    try {
+      p.start({ slots: [
+        { slot: 0, items: [{ path: 'stale' }] },
+        { slot: 1, items: [{ path: 'fresh' }] },
+        { slot: 3, items: [{ path: 'twa', format: 'angle', signOf: 'awa' }] },
+      ] })
+      timers.tick(1000)
+      expect(sent).to.have.length(1) // slot 1 now, slot 3 20 ms later, stale slot 0 never
+      timers.tick(20)
+      expect(sent).to.have.length(2)
+      const bytes = f => f.split(',').slice(6)
+      expect(bytes(sent[0])[8]).to.equal('01')
+      expect(bytes(sent[1])[8]).to.equal('03')
+      expect(bytes(sent[1]).slice(10, 13)).to.eql(['06', '01', '4f']) // -40 deg -> zigzag 79
+    } finally {
+      p.stop()
+      timers.reset()
+    }
+  })
+
   it('rotates items on wall-clock time', () => {
     expect(currentItem(['a', 'b'], 10, 0)).to.equal('a')
     expect(currentItem(['a', 'b'], 10, 10000)).to.equal('b')

@@ -1,11 +1,13 @@
 import { encodeFrame, formatFor, toActisense, Format, FORMATS } from './frame'
 
-interface Item { path: string; label?: string; format?: Format | 'auto' }
+interface Item { path: string; label?: string; format?: Format | 'auto'; signOf?: string }
 interface Slot { slot: number; rotateSeconds?: number; items: Item[] }
-interface Options { updateInterval?: number; slots?: Slot[] }
+interface Options { updateInterval?: number; staleSeconds?: number; slots?: Slot[] }
 
 const LABEL_REFRESH_MS = 10000 // displays powered up later get the label
 const FORCE_RESEND_MS = 5000 // an unchanged value is resent every 5 s
+// 19 slots x 20 ms = 380 ms, under the 500 ms minimum tick, so one tick's sends finish before the next
+const SLOT_SPACING_MS = 20 // a labelled frame is 5 CAN frames; spacing slots avoids bursts of ~100 frames
 
 function rotationMs(rotateSeconds?: number) {
   return (rotateSeconds || 10) * 1000
@@ -26,24 +28,39 @@ const DEFAULT_SLOTS: Slot[] = [
   },
   { slot: 1, items: [{ path: 'performance.polarSpeedRatio', label: 'POLAR %' }] },
   { slot: 2, items: [{ path: 'performance.targetSpeed', label: 'TARG BSP' }] },
-  { slot: 3, items: [{ path: 'performance.targetAngle', label: 'TARG TWA' }] },
+  { slot: 3, items: [{ path: 'performance.targetAngle', label: 'TARG TWA', signOf: 'environment.wind.angleApparent' }] },
   { slot: 4, items: [{ path: 'navigation.racing.stbLineBias', label: 'LINE BIAS' }] },
 ]
 
 export default function (app: any) {
   let timer: ReturnType<typeof setInterval> | undefined
   let state = new Map<number, { label: string; labelAt: number; key: string; sentAt: number }>()
+  let pending: ReturnType<typeof setTimeout>[] = []
 
-  function tick(slots: Slot[]) {
+  // A value whose source stopped updating is not sent, so the display can time the field out.
+  // Nodes without a timestamp count as fresh.
+  function fresh(node: any, now: number, staleMs: number) {
+    return typeof node?.value === 'number' && Number.isFinite(node.value) &&
+      !(staleMs > 0 && node.timestamp && now - Date.parse(node.timestamp) > staleMs)
+  }
+
+  function tick(slots: Slot[], staleMs: number) {
     const now = Date.now()
+    const frames: string[] = []
+    pending = [] // the last tick's sends have all fired by now, see SLOT_SPACING_MS
     for (const s of slots) {
       const available = s.items
         .map(item => ({ item, node: app.getSelfPath(item.path) }))
-        .filter(({ node }) => typeof node?.value === 'number' && Number.isFinite(node.value))
+        .filter(({ node }) => fresh(node, now, staleMs))
       const current = currentItem(available, s.rotateSeconds, now)
       if (!current) continue
       const { item, node } = current
-      const value: number = node.value
+      let value: number = node.value
+      // e.g. target TWA takes the sign of the apparent wind, so it shows on the current tack
+      if (item.signOf) {
+        const ref = app.getSelfPath(item.signOf)
+        if (fresh(ref, now, staleMs)) value = ref.value < 0 ? -Math.abs(value) : Math.abs(value)
+      }
       // live meta first: getMetadata may not know units that other plugins publish for non-schema paths
       const format = item.format && item.format !== 'auto'
         ? item.format
@@ -53,9 +70,13 @@ export default function (app: any) {
       const key = encodeFrame(s.slot, value, format, null).join()
       const withLabel = !st || label !== st.label || now - st.labelAt >= LABEL_REFRESH_MS
       if (st && !withLabel && key === st.key && now - st.sentAt < FORCE_RESEND_MS) continue
-      app.emit('nmea2000out', toActisense(encodeFrame(s.slot, value, format, withLabel ? label : null)))
+      frames.push(toActisense(encodeFrame(s.slot, value, format, withLabel ? label : null)))
       state.set(s.slot, { label, labelAt: withLabel ? now : st!.labelAt, key, sentAt: now })
     }
+    frames.forEach((frame, i) => {
+      if (i === 0) app.emit('nmea2000out', frame)
+      else pending.push(setTimeout(() => app.emit('nmea2000out', frame), i * SLOT_SPACING_MS))
+    })
   }
 
   return {
@@ -69,6 +90,10 @@ export default function (app: any) {
         updateInterval: {
           type: 'number', title: 'Update interval (ms)', default: 1000, minimum: 500,
           description: 'How often slots are checked, capped at the shortest rotation period. Garmin displays update at most 5 Hz. Unchanged values are resent every 5 s.',
+        },
+        staleSeconds: {
+          type: 'number', title: 'Stop sending a value not updated for (s)', default: 10, minimum: 0,
+          description: 'Lets the display time the field out when its source stops. 0 = always send the last value.',
         },
         slots: {
           type: 'array', title: 'Slots', default: DEFAULT_SLOTS,
@@ -91,6 +116,10 @@ export default function (app: any) {
                       type: 'string', title: 'Format', default: 'auto', enum: ['auto', ...FORMATS],
                       description: 'auto picks from the path units: m, m/s, rad (signed angle), K, Pa, V, ratio (percent), s (duration). Use "bearing" for 0-360° rad paths.',
                     },
+                    signOf: {
+                      type: 'string', title: 'Take the sign from path (optional)',
+                      description: 'Sends the value with the sign of this path, e.g. target TWA with environment.wind.angleApparent so it shows on the current tack.',
+                    },
                   },
                 },
               },
@@ -108,15 +137,16 @@ export default function (app: any) {
       const badSlot = slots.find(s => !Number.isInteger(s.slot) || s.slot < 0 || s.slot > 18)
       if (badSlot) return app.setPluginError(`Slot ${badSlot.slot} must be an integer from 0 to 18`)
       const bad = slots.flatMap(s => s.items).find(i =>
-        typeof i?.path !== 'string' || !i.path || (i.format !== undefined && i.format !== 'auto' && !FORMATS.includes(i.format)))
+        typeof i?.path !== 'string' || !i.path || (i.signOf !== undefined && typeof i.signOf !== 'string') || (i.format !== undefined && i.format !== 'auto' && !FORMATS.includes(i.format)))
       if (bad) return app.setPluginError(`Invalid item ${JSON.stringify(bad)}: needs a path and a format of auto, ${FORMATS.join(', ')}`)
       let interval = props.updateInterval ?? 1000
       for (const slot of slots) {
         if (slot.items.length > 1) interval = Math.min(interval, rotationMs(slot.rotateSeconds))
       }
+      const staleMs = (props.staleSeconds ?? 10) * 1000
       state = new Map()
       timer = setInterval(() => {
-        try { tick(slots) } catch (e: any) { app.setPluginError(`Send failed: ${e?.message ?? e}`) }
+        try { tick(slots, staleMs) } catch (e: any) { app.setPluginError(`Send failed: ${e?.message ?? e}`) }
       }, Math.max(500, interval))
       app.setPluginStatus(`Sending ${slots.length} slot(s): ${slots.map(s => s.slot).join(', ')}`)
     },
@@ -124,6 +154,8 @@ export default function (app: any) {
     stop() {
       clearInterval(timer)
       timer = undefined
+      pending.forEach(clearTimeout)
+      pending = []
     },
   }
 }

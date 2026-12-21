@@ -12,7 +12,9 @@ Each entry in **Slots** is one Garmin custom data field (0–18) with one or mor
   Items whose path has no value are skipped.
   Rotation follows wall-clock time, so slots with the same period and item count switch together (a "group").
 
-Per item: `path`, `label` (max 10 characters, upper-cased), `format` (`auto` uses the path's units).
+Per item: `path`, `label` (max 10 characters, upper-cased), `format` (`auto` uses the path's units),
+and optionally `signOf`: another path whose sign the value takes. The default target TWA uses
+`environment.wind.angleApparent`, so the target shows on the current tack.
 
 | format | sent as | SK units |
 |---|---|---|
@@ -28,6 +30,8 @@ Per item: `path`, `label` (max 10 characters, upper-cased), `format` (`auto` use
 | number | float, unitless 0x03 | anything else |
 
 Missing or non-numeric values are not sent. Unchanged values are resent every 5 s; labels every 10 s.
+A value not updated for `staleSeconds` (default 10, 0 = off) is no longer sent, so the display can time the field out.
+Slots are sent 20 ms apart rather than in one burst.
 
 The message format is described byte by byte in [PGN-126720.md](PGN-126720.md).
 
@@ -38,7 +42,7 @@ The message format is described byte by byte in [PGN-126720.md](PGN-126720.md).
 | 0 | `navigation.racing.distanceStartline` ⇄ `navigation.racing.timeToBurn` (10 s) | start line, from signalk-racer |
 | 1 | `performance.polarSpeedRatio` | polar % |
 | 2 | `performance.targetSpeed` | target boat speed |
-| 3 | `performance.targetAngle` | target TWA |
+| 3 | `performance.targetAngle`, signed like `environment.wind.angleApparent` | target TWA |
 | 4 | `navigation.racing.stbLineBias` | line bias |
 
 None of these exist as standard PGNs a Garmin display understands.
