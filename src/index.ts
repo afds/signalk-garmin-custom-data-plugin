@@ -22,24 +22,37 @@ export function currentItem<T>(available: T[], rotateSeconds: number | undefined
   return available[Math.floor(now / rotationMs(rotateSeconds)) % available.length]
 }
 
+// Each slot shows start-line data before the start and race data otherwise. timeToStart (racer or
+// Garmin race timer) stays > 0 while a countdown is paused; without a timer or start line the slot shows race data.
+const PRE_START = 'navigation.racing.timeToStart > 0'
 const DEFAULT_SLOTS: Slot[] = [
   {
-    slot: 0, rotateSeconds: 10, items: [
-      { path: 'navigation.racing.distanceStartline', label: 'DIST LINE' },
-      { path: 'navigation.racing.timeToBurn', label: 'TIME BURN' },
+    slot: 0, items: [
+      { path: 'navigation.racing.distanceStartline', label: 'DIST LINE', when: PRE_START },
+      { path: 'performance.polarSpeedRatio', label: 'POLAR %' },
     ],
   },
-  { slot: 1, items: [{ path: 'performance.polarSpeedRatio', label: 'POLAR %' }] },
-  { slot: 2, items: [{ path: 'performance.targetSpeed', label: 'TARG BSP' }] },
-  { slot: 3, items: [{ path: 'performance.targetAngle', label: 'TARG TWA', signOf: 'environment.wind.angleApparent' }] },
-  { slot: 4, items: [{ path: 'navigation.racing.stbLineBias', label: 'LINE BIAS' }] },
+  {
+    slot: 1, items: [
+      { path: 'navigation.racing.timeToBurn', label: 'TIME BURN', when: PRE_START },
+      { path: 'performance.targetSpeed', label: 'TARG BSP' },
+    ],
+  },
+  {
+    slot: 2, items: [
+      { path: 'navigation.racing.stbLineBias', label: 'LINE BIAS', when: PRE_START },
+      { path: 'performance.targetAngle', label: 'TARG TWA', signOf: 'environment.wind.angleApparent' },
+    ],
+  },
 ]
 
 export default function (app: any) {
   let timer: ReturnType<typeof setInterval> | undefined
   let state = new Map<number, { label: string; labelAt: number; key: string; sentAt: number }>()
   let pending: ReturnType<typeof setTimeout>[] = []
-  let selected = new Map<number, Compiled>() // last item shown per slot, for `when` hysteresis
+  // conditional items whose condition was true on the last tick, for hysteresis. Tracked per item, not
+  // "item shown", so one tick with a stale value does not reset the band.
+  let active = new Set<Compiled>()
 
   // A value whose source stopped updating is not sent, so the display can time the field out.
   // Nodes without a timestamp count as fresh; a malformed timestamp counts as stale.
@@ -52,16 +65,21 @@ export default function (app: any) {
 
   // A condition with any input missing is not eligible: the evaluator would make NOT(missing == x) true.
   // Condition inputs are not checked for staleness: state paths like navigation.racing.status rarely update.
-  function matches(item: Compiled, slot: number) {
+  function matches(item: Compiled) {
     if (!item.cond || item.condPaths.some(p => app.getSelfPath(p)?.value == null)) return false
-    return evaluate(item.cond, p => app.getSelfPath(p)?.value, selected.get(slot) === item)
+    return evaluate(item.cond, p => app.getSelfPath(p)?.value, active.has(item))
   }
 
-  function tick(slots: Slot<Compiled>[], staleMs: number) {
+  // interval: resends happen on the last tick before a deadline, so they are never later than 5 s / 10 s
+  function tick(slots: Slot<Compiled>[], staleMs: number, interval: number) {
     const now = Date.now()
     const frames: string[] = []
     pending = [] // the last tick's sends have all fired by now, see SLOT_SPACING_MS
     for (const s of slots) {
+      for (const item of s.items) {
+        if (matches(item)) active.add(item)
+        else active.delete(item)
+      }
       // usable = fresh value, and a fresh sign reference if it has one (else it could show the wrong tack)
       const usable = s.items
         .map(item => {
@@ -70,15 +88,13 @@ export default function (app: any) {
         })
         .filter(({ item, node, ref, ms }) => fresh(node, now, ms) && (!item.signOf || fresh(ref, now, ms)))
       // first matching conditional item wins, in config order; otherwise rotate the unconditional ones
-      const current = usable.find(u => matches(u.item, s.slot)) ??
+      const current = usable.find(u => active.has(u.item)) ??
         currentItem(usable.filter(u => !u.item.cond), s.rotateSeconds, now)
       if (!current) {
         state.delete(s.slot) // so the label goes out at once when data comes back
-        selected.delete(s.slot)
         continue
       }
       const { item, node, ref } = current
-      selected.set(s.slot, item)
       let value: number = node.value
       // e.g. target TWA takes the sign of the apparent wind, so it shows on the current tack
       if (ref) value = ref.value < 0 ? -Math.abs(value) : Math.abs(value)
@@ -89,8 +105,8 @@ export default function (app: any) {
       const label = item.label || item.path.split('.').pop()!
       const st = state.get(s.slot)
       const key = encodeFrame(s.slot, value, format, null).join()
-      const withLabel = !st || label !== st.label || now - st.labelAt >= LABEL_REFRESH_MS
-      if (st && !withLabel && key === st.key && now - st.sentAt < FORCE_RESEND_MS) continue
+      const withLabel = !st || label !== st.label || now - st.labelAt + interval > LABEL_REFRESH_MS
+      if (st && !withLabel && key === st.key && now - st.sentAt + interval <= FORCE_RESEND_MS) continue
       frames.push(toActisense(encodeFrame(s.slot, value, format, withLabel ? label : null)))
       state.set(s.slot, { label, labelAt: withLabel ? now : st!.labelAt, key, sentAt: now })
     }
@@ -165,10 +181,16 @@ export default function (app: any) {
       // the admin UI enforces these, hand-edited JSON does not; a throw in the timer would kill the server
       const badSlot = slots.find(s => !Number.isInteger(s.slot) || s.slot < 0 || s.slot > 18)
       if (badSlot) return app.setPluginError(`Slot ${badSlot.slot} must be an integer from 0 to 18`)
+      const seconds = (v: unknown, min: number) => typeof v === 'number' && Number.isFinite(v) && v >= min
+      const badRotate = slots.find(s => s.rotateSeconds !== undefined && !seconds(s.rotateSeconds, 1))
+      if (badRotate) return app.setPluginError(`Slot ${badRotate.slot}: rotateSeconds must be a number >= 1`)
+      for (const [key, min] of [['updateInterval', 500], ['staleSeconds', 0]] as const) {
+        if (props[key] !== undefined && !seconds(props[key], min)) return app.setPluginError(`${key} must be a number >= ${min}`)
+      }
       const bad = slots.flatMap(s => s.items).find(i =>
         typeof i?.path !== 'string' || !i.path || (i.signOf !== undefined && typeof i.signOf !== 'string') || (i.format !== undefined && i.format !== 'auto' && !FORMATS.includes(i.format)) ||
-        (i.staleSeconds !== undefined && !(i.staleSeconds >= 0)) || (i.when !== undefined && typeof i.when !== 'string'))
-      if (bad) return app.setPluginError(`Invalid item ${JSON.stringify(bad)}: needs a path and a format of auto, ${FORMATS.join(', ')}`)
+        (i.staleSeconds !== undefined && !seconds(i.staleSeconds, 0)) || (i.when !== undefined && typeof i.when !== 'string'))
+      if (bad) return app.setPluginError(`Invalid item ${JSON.stringify(bad)}: needs a path; format must be auto, ${FORMATS.join(', ')}; signOf and when must be text; staleSeconds a number >= 0`)
       const compiled: Slot<Compiled>[] = []
       for (const s of slots) {
         const items: Compiled[] = []
@@ -188,11 +210,12 @@ export default function (app: any) {
         if (slot.items.length > 1) interval = Math.min(interval, rotationMs(slot.rotateSeconds))
       }
       const staleMs = (props.staleSeconds ?? 10) * 1000
+      interval = Math.max(500, interval)
       state = new Map()
-      selected = new Map()
+      active = new Set()
       timer = setInterval(() => {
-        try { tick(compiled, staleMs) } catch (e: any) { app.setPluginError(`Send failed: ${e?.message ?? e}`) }
-      }, Math.max(500, interval))
+        try { tick(compiled, staleMs, interval) } catch (e: any) { app.setPluginError(`Send failed: ${e?.message ?? e}`) }
+      }, interval)
       app.setPluginStatus(`Sending ${slots.length} slot(s): ${slots.map(s => s.slot).join(', ')}`)
     },
 

@@ -6,15 +6,19 @@ export function evaluate(
   getPathValue: (path: string) => unknown,
   previouslyActive?: boolean
 ): boolean {
+  return ev(node, getPathValue, previouslyActive ? 1 : 0)
+}
+
+// sticky: +1 = hysteresis should help this subexpression stay true, -1 = stay false (under NOT), 0 = none.
+// Without the flip, NOT(x BETWEEN(...)) would widen the band it negates and toggle every evaluation.
+function ev(node: ExprNode, getPathValue: (path: string) => unknown, sticky: number): boolean {
   switch (node.kind) {
     case 'and':
-      return evaluate(node.left, getPathValue, previouslyActive)
-          && evaluate(node.right, getPathValue, previouslyActive)
+      return ev(node.left, getPathValue, sticky) && ev(node.right, getPathValue, sticky)
     case 'or':
-      return evaluate(node.left, getPathValue, previouslyActive)
-          || evaluate(node.right, getPathValue, previouslyActive)
+      return ev(node.left, getPathValue, sticky) || ev(node.right, getPathValue, sticky)
     case 'not':
-      return !evaluate(node.child, getPathValue, previouslyActive)
+      return !ev(node.child, getPathValue, -sticky)
 
     case 'true':
       return true
@@ -58,14 +62,14 @@ export function evaluate(
       if (typeof v !== 'number') return false
       // Hysteresis widens the accepted range, but only while this preset is already active,
       // so the threshold to *enter* is strict and the threshold to *leave* is sticky.
-      const h = previouslyActive && node.hysteresis ? node.hysteresis : 0
+      const h = (node.hysteresis ?? 0) * sticky
       return v >= node.min - h && v <= node.max + h
     }
     case 'outside': {
       const v = getPathValue(node.path)
       if (typeof v !== 'number') return false
       // Hysteresis narrows the inner "dead zone" while active, making "outside" sticky.
-      const h = previouslyActive && node.hysteresis ? node.hysteresis : 0
+      const h = (node.hysteresis ?? 0) * sticky
       return v < node.min + h || v > node.max - h
     }
 

@@ -23,21 +23,22 @@ and optionally:
   in config order. With no match, the slot rotates through its items without a condition, or sends nothing if
   there are none. Same syntax as the GNX Display Preset plugin:
   `== != > < >= <= BETWEEN(min, max [, hysteresis]) OUTSIDE(...)`, `AND OR NOT ( )`, and `deg` to write degrees.
-  Hysteresis applies while the item is already showing. A condition is false if any of its paths has no value.
-  Condition paths are not checked for staleness.
+  Hysteresis applies while the condition was true on the previous check, also under `NOT`.
+  A condition is false if any of its paths has no value. Condition paths are not checked for staleness.
 
-Example: line distance in the countdown, target TWA upwind, otherwise polar %:
+Example: line distance before the start, target TWA upwind, otherwise polar %:
 
 ```json
 { "slot": 0, "items": [
-  { "path": "navigation.racing.distanceStartline", "label": "DIST LINE", "when": "navigation.racing.status == 'countdown'" },
+  { "path": "navigation.racing.distanceStartline", "label": "DIST LINE", "when": "navigation.racing.timeToStart > 0" },
   { "path": "performance.targetAngle", "label": "TARG TWA", "signOf": "environment.wind.angleApparent",
     "when": "navigation.racing.status == 'racing' AND environment.wind.angleTrueWater BETWEEN(-90deg, 90deg, 5deg)" },
   { "path": "performance.polarSpeedRatio", "label": "POLAR %" }
 ] }
 ```
 
-`BETWEEN(-90deg, 90deg)` treats close reaching as upwind. To tell reaching apart, compare TWA with the target TWA as well.
+`timeToStart > 0` also holds while the countdown is paused, which `status == 'countdown'` would not
+(the race timer reports `countdownPaused`). `BETWEEN(-90deg, 90deg)` treats close reaching as upwind. To tell reaching apart, compare TWA with the target TWA as well.
 
 | format | sent as | SK units |
 |---|---|---|
@@ -55,20 +56,23 @@ Example: line distance in the countdown, target TWA upwind, otherwise polar %:
 Missing or non-numeric values are not sent. Unchanged values are resent every 5 s; labels every 10 s.
 A value not updated for `staleSeconds` (default 10, 0 = off) is no longer sent, so the display can time the field out.
 Whether, and when, a Garmin display blanks a field that stops arriving has not been tested.
-A value with a malformed timestamp counts as stale. `updateInterval` is capped at 5 s so the resends keep working.
+A value with a malformed timestamp counts as stale. `updateInterval` is capped at 5 s; resends go out on the
+last check before they are due, so they are never later than 5 s (value) and 10 s (label).
 Slots are sent 20 ms apart rather than in one burst.
 
 The message format is described byte by byte in [PGN-126720.md](PGN-126720.md).
 
 ## Defaults
 
-| Slot | Path(s) | Why |
+Each slot shows start-line data before the start (`navigation.racing.timeToStart > 0`) and race data otherwise.
+`timeToStart` comes from signalk-racer or the Garmin Race Timer plugin. Without a timer or a start line,
+the slots show the race data.
+
+| Slot | Before the start | Otherwise |
 |---|---|---|
-| 0 | `navigation.racing.distanceStartline` ⇄ `navigation.racing.timeToBurn` (10 s) | start line, from signalk-racer |
-| 1 | `performance.polarSpeedRatio` | polar % |
-| 2 | `performance.targetSpeed` | target boat speed |
-| 3 | `performance.targetAngle`, signed like `environment.wind.angleApparent` | target TWA |
-| 4 | `navigation.racing.stbLineBias` | line bias |
+| 0 | DIST LINE `navigation.racing.distanceStartline` | POLAR % `performance.polarSpeedRatio` |
+| 1 | TIME BURN `navigation.racing.timeToBurn` | TARG BSP `performance.targetSpeed` |
+| 2 | LINE BIAS `navigation.racing.stbLineBias` | TARG TWA `performance.targetAngle`, signed like `environment.wind.angleApparent` |
 
 None of these exist as standard PGNs a Garmin display understands.
 

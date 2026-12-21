@@ -16,6 +16,12 @@ export type ExprNode =
 
 const DEG_TO_RAD = Math.PI / 180
 
+// parseFloat alone would turn '.' into NaN and '1.2.3' into 1.2 without complaint
+function toNumber(numStr: string): number {
+  if (!/^-?(\d+\.?\d*|\.\d+)$/.test(numStr)) throw new Error(`Invalid number '${numStr}'`)
+  return parseFloat(numStr)
+}
+
 type Token =
   | { type: 'path'; value: string }
   | { type: 'string'; value: string }
@@ -90,7 +96,7 @@ function tokenize(input: string): Token[] {
         while (i < input.length && /[0-9.]/.test(input[i])) {
           numStr += input[i++]
         }
-        let num = parseFloat(numStr)
+        let num = toNumber(numStr)
         if (i < input.length && input.slice(i, i + 3) === 'deg') {
           num *= DEG_TO_RAD
           i += 3
@@ -106,7 +112,7 @@ function tokenize(input: string): Token[] {
       while (i < input.length && /[0-9.]/.test(input[i])) {
         numStr += input[i++]
       }
-      let num = parseFloat(numStr)
+      let num = toNumber(numStr)
       if (i < input.length && input.slice(i, i + 3) === 'deg') {
         num *= DEG_TO_RAD
         i += 3
@@ -242,6 +248,7 @@ class Parser {
       const val = this.advance()
       let value: string | number
       if (val.type === 'string') {
+        if (!['==', '!='].includes(op.value)) throw new Error(`'${op.value}' needs a number, got '${val.value}'`)
         value = val.value
       } else if (val.type === 'number') {
         value = val.value
@@ -279,6 +286,7 @@ class Parser {
       }
 
       this.expect('paren', ')')
+      if (minTok.value > maxTok.value) throw new Error(`${op.value} min ${minTok.value} is greater than max ${maxTok.value}`)
 
       const kind = op.value === 'BETWEEN' ? 'between' as const : 'outside' as const
       return hysteresis !== undefined

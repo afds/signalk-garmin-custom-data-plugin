@@ -192,6 +192,98 @@ describe('plugin', () => {
     expect(encodeFrame(0, -Math.PI, 'angle', null).slice(11, 14)).to.eql([2, 0xe7, 0x02]) // zigzag(-180) = 359
   })
 
+  it('hysteresis survives a tick where the item itself is not usable', () => {
+    const { timers } = require('node:test').mock
+    const sent = []
+    const nodes = { twa: { value: (80 * Math.PI) / 180 }, tgt: { value: 0.7 }, awa: { value: 0.5 }, polar: { value: 0.9 } }
+    const p = plugin({ getSelfPath: path => nodes[path], emit: (_, f) => sent.push(f.split(',').slice(6)), setPluginStatus: () => {} })
+    const label = f => Buffer.from(f.slice(-10).map(h => parseInt(h, 16))).toString().replace(/\0+$/, '')
+    timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 0 })
+    try {
+      p.start({ slots: [{ slot: 0, items: [
+        { path: 'tgt', label: 'TARG', signOf: 'awa', when: 'twa BETWEEN(-90deg, 90deg, 5deg)' },
+        { path: 'polar', label: 'POLAR' },
+      ] }] })
+      timers.tick(1000) // TARG
+      nodes.twa.value = (93 * Math.PI) / 180 // inside the hysteresis band
+      delete nodes.awa // TARG not usable for one tick -> POLAR
+      timers.tick(1000)
+      nodes.awa = { value: 0.5 }
+      timers.tick(1000) // band still held -> TARG again
+      expect(sent.map(label)).to.eql(['TARG', 'POLAR', 'TARG'])
+    } finally {
+      p.stop()
+      timers.reset()
+    }
+  })
+
+  it('resends an unchanged value within 5 s and its label within 10 s at a 4 s interval', () => {
+    const { timers } = require('node:test').mock
+    const at = []
+    const p = plugin({ getSelfPath: () => ({ value: 1 }), emit: (_, f) => at.push([Date.now(), f.split(',')[12]]), setPluginStatus: () => {} })
+    timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 0 })
+    try {
+      p.start({ updateInterval: 4000, slots: [{ slot: 0, items: [{ path: 'a' }] }] })
+      timers.tick(24000)
+      const times = at.map(([t]) => t)
+      times.slice(1).forEach((t, i) => expect(t - times[i]).to.be.at.most(5000))
+      const labelled = at.filter(([, b]) => b === '05').map(([t]) => t)
+      labelled.slice(1).forEach((t, i) => expect(t - labelled[i]).to.be.at.most(10000))
+    } finally {
+      p.stop()
+      timers.reset()
+    }
+  })
+
+  it('rejects hand-edited values that would silently misbehave', () => {
+    let err
+    const p = plugin({ setPluginError: e => { err = e }, setPluginStatus: () => {} })
+    for (const props of [
+      { slots: [{ slot: 0, items: [{ path: 'a', staleSeconds: false }] }] },
+      { slots: [{ slot: 0, items: [{ path: 'a', staleSeconds: '' }] }] },
+      { slots: [{ slot: 0, rotateSeconds: -10, items: [{ path: 'a' }, { path: 'b' }] }] },
+      { updateInterval: 'fast', slots: [{ slot: 0, items: [{ path: 'a' }] }] },
+      { staleSeconds: 'x', slots: [{ slot: 0, items: [{ path: 'a' }] }] },
+    ]) {
+      err = undefined
+      p.start(props)
+      p.stop()
+      expect(err, JSON.stringify(props)).to.be.a('string')
+    }
+  })
+
+  it('defaults: start-line data before the start, race data after', () => {
+    const { timers } = require('node:test').mock
+    const sent = []
+    const nodes = {
+      'navigation.racing.timeToStart': { value: 120 },
+      'navigation.racing.distanceStartline': { value: 50 },
+      'navigation.racing.timeToBurn': { value: 30 },
+      'navigation.racing.stbLineBias': { value: 3 },
+      'performance.polarSpeedRatio': { value: 0.9 },
+      'performance.targetSpeed': { value: 3 },
+      'performance.targetAngle': { value: 0.7 },
+      'environment.wind.angleApparent': { value: 0.5 },
+    }
+    const p = plugin({ getSelfPath: path => nodes[path], emit: (_, f) => sent.push(f.split(',').slice(6)), setPluginStatus: () => {} })
+    const label = f => Buffer.from(f.slice(-10).map(h => parseInt(h, 16))).toString().replace(/\0+$/, '')
+    timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 0 })
+    try {
+      p.start({})
+      timers.tick(1000)
+      timers.tick(100) // slots are sent 20 ms apart
+      expect(sent.map(label)).to.eql(['DIST LINE', 'TIME BURN', 'LINE BIAS'])
+      nodes['navigation.racing.timeToStart'].value = 0
+      sent.length = 0
+      timers.tick(900)
+      timers.tick(100)
+      expect(sent.map(label)).to.eql(['POLAR %', 'TARG BSP', 'TARG TWA'])
+    } finally {
+      p.stop()
+      timers.reset()
+    }
+  })
+
   it('rotates items on wall-clock time', () => {
     expect(currentItem(['a', 'b'], 10, 0)).to.equal('a')
     expect(currentItem(['a', 'b'], 10, 10000)).to.equal('b')
@@ -212,7 +304,7 @@ describe('plugin', () => {
 
     const p = plugin(app)
     // 'missing' has no value, so rotation must skip it and keep showing targetSpeed
-    p.start({ updateInterval: 500, slots: [{ slot: 2, rotateSeconds: 0.25, items: [{ path: 'missing' }, { path: 'performance.targetSpeed', label: 'TBS' }] }, { slot: 5, items: [{ path: 'missing' }] }] })
+    p.start({ updateInterval: 500, slots: [{ slot: 2, rotateSeconds: 1, items: [{ path: 'missing' }, { path: 'performance.targetSpeed', label: 'TBS' }] }, { slot: 5, items: [{ path: 'missing' }] }] })
     await new Promise(r => setTimeout(r, 1100))
     values['performance.targetSpeed'] = 5
     await new Promise(r => setTimeout(r, 550))
