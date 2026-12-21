@@ -13,7 +13,9 @@ Each entry in **Slots** is one Garmin custom data field (0–18) with one or mor
   Rotation follows wall-clock time, so slots with the same period and the same number of items *with values*
   switch together (a "group"). A slot skipping a missing item drifts out of step until it is back.
 
-Per item: `path`, `label` (max 10 characters, upper-cased), `format` (`auto` uses the path's units),
+Per item: `path`, `label` (max 10 characters, upper-cased; keep to 8 where you can, as longer may not fit every
+display), `format`. Without a `label`, known paths get the name listed in [LABELS.md](LABELS.md), others the
+last path segment. `auto` format uses the format listed there (bearing for TWD, HDG, COG…), else the path's units,
 and optionally:
 - `signOf`: another path whose sign the value takes. The default target TWA uses
   `environment.wind.angleApparent`, so the target shows on the current tack. The item is skipped while that path has
@@ -30,10 +32,10 @@ Example: line distance before the start, target TWA upwind, otherwise polar %:
 
 ```json
 { "slot": 0, "items": [
-  { "path": "navigation.racing.distanceStartline", "label": "DIST LINE", "when": "navigation.racing.timeToStart > 0" },
-  { "path": "performance.targetAngle", "label": "TARG TWA", "signOf": "environment.wind.angleApparent",
+  { "path": "navigation.racing.distanceStartline", "when": "navigation.racing.timeToStart > 0" },
+  { "path": "performance.targetAngle", "signOf": "environment.wind.angleApparent",
     "when": "navigation.racing.status == 'racing' AND environment.wind.angleTrueWater BETWEEN(-90deg, 90deg, 5deg)" },
-  { "path": "performance.polarSpeedRatio", "label": "POLAR %" }
+  { "path": "performance.polarSpeedRatio" }
 ] }
 ```
 
@@ -70,9 +72,9 @@ the slots show the race data.
 
 | Slot | Before the start | Otherwise |
 |---|---|---|
-| 0 | DIST LINE `navigation.racing.distanceStartline` | POLAR % `performance.polarSpeedRatio` |
-| 1 | TIME BURN `navigation.racing.timeToBurn` | TARG BSP `performance.targetSpeed` |
-| 2 | LINE BIAS `navigation.racing.stbLineBias` | TARG TWA `performance.targetAngle`, signed like `environment.wind.angleApparent` |
+| 0 | DIST LN `navigation.racing.distanceStartline` | POLAR % `performance.polarSpeedRatio` |
+| 1 | BURN `navigation.racing.timeToBurn` | TARG BSP `performance.targetSpeed` |
+| 2 | LN BIAS `navigation.racing.stbLineBias` | TARG TWA `performance.targetAngle`, signed like `environment.wind.angleApparent` |
 
 None of these exist as standard PGNs a Garmin display understands.
 

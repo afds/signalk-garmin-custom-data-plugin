@@ -1,6 +1,7 @@
 import { encodeFrame, formatFor, toActisense, Format, FORMATS } from './frame'
 import { parseExpression, extractPaths, ExprNode } from './parser'
 import { evaluate } from './expression'
+import { KNOWN } from './labels'
 
 interface Item { path: string; label?: string; format?: Format | 'auto'; signOf?: string; staleSeconds?: number; when?: string }
 interface Compiled extends Item { cond?: ExprNode; condPaths: string[] }
@@ -28,20 +29,20 @@ const PRE_START = 'navigation.racing.timeToStart > 0'
 const DEFAULT_SLOTS: Slot[] = [
   {
     slot: 0, items: [
-      { path: 'navigation.racing.distanceStartline', label: 'DIST LINE', when: PRE_START },
-      { path: 'performance.polarSpeedRatio', label: 'POLAR %' },
+      { path: 'navigation.racing.distanceStartline', when: PRE_START },
+      { path: 'performance.polarSpeedRatio' },
     ],
   },
   {
     slot: 1, items: [
-      { path: 'navigation.racing.timeToBurn', label: 'TIME BURN', when: PRE_START },
-      { path: 'performance.targetSpeed', label: 'TARG BSP' },
+      { path: 'navigation.racing.timeToBurn', when: PRE_START },
+      { path: 'performance.targetSpeed' },
     ],
   },
   {
     slot: 2, items: [
-      { path: 'navigation.racing.stbLineBias', label: 'LINE BIAS', when: PRE_START },
-      { path: 'performance.targetAngle', label: 'TARG TWA', signOf: 'environment.wind.angleApparent' },
+      { path: 'navigation.racing.stbLineBias', when: PRE_START },
+      { path: 'performance.targetAngle', signOf: 'environment.wind.angleApparent' },
     ],
   },
 ]
@@ -99,10 +100,11 @@ export default function (app: any) {
       // e.g. target TWA takes the sign of the apparent wind, so it shows on the current tack
       if (ref) value = ref.value < 0 ? -Math.abs(value) : Math.abs(value)
       // live meta first: getMetadata may not know units that other plugins publish for non-schema paths
+      const known = KNOWN[item.path]
       const format = item.format && item.format !== 'auto'
         ? item.format
-        : formatFor(node.meta?.units ?? app.getMetadata?.('vessels.self.' + item.path)?.units)
-      const label = item.label || item.path.split('.').pop()!
+        : known?.format ?? formatFor(node.meta?.units ?? app.getMetadata?.('vessels.self.' + item.path)?.units)
+      const label = item.label || known?.label || item.path.split('.').pop()!
       const st = state.get(s.slot)
       const key = encodeFrame(s.slot, value, format, null).join()
       const withLabel = !st || label !== st.label || now - st.labelAt + interval > LABEL_REFRESH_MS
@@ -148,10 +150,13 @@ export default function (app: any) {
                   type: 'object', required: ['path'],
                   properties: {
                     path: { type: 'string', title: 'Signal K path (vessels.self)' },
-                    label: { type: 'string', title: 'Label (max 10 chars, defaults to last path segment)', maxLength: 10 },
+                    label: {
+                      type: 'string', title: 'Label (optional, max 10 chars)', maxLength: 10,
+                      description: 'Defaults to the name listed in LABELS.md for known paths, else the last path segment. Over 8 characters may not fit every display.',
+                    },
                     format: {
                       type: 'string', title: 'Format', default: 'auto', enum: ['auto', ...FORMATS],
-                      description: 'auto picks from the path units: m, m/s, rad (signed angle), K, Pa, V, ratio (percent), s (duration). Use "bearing" for 0-360° rad paths.',
+                      description: 'auto uses the format listed in LABELS.md for known paths (e.g. bearing for TWD, HDG, COG), else the path units: m, m/s, rad (signed angle), K, Pa, V, ratio (percent), s (duration). Use "bearing" for other 0-360° rad paths.',
                     },
                     signOf: {
                       type: 'string', title: 'Take the sign from path (optional)',

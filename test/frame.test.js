@@ -272,7 +272,7 @@ describe('plugin', () => {
       p.start({})
       timers.tick(1000)
       timers.tick(100) // slots are sent 20 ms apart
-      expect(sent.map(label)).to.eql(['DIST LINE', 'TIME BURN', 'LINE BIAS'])
+      expect(sent.map(label)).to.eql(['DIST LN', 'BURN', 'LN BIAS'])
       nodes['navigation.racing.timeToStart'].value = 0
       sent.length = 0
       timers.tick(900)
@@ -351,5 +351,40 @@ describe('plugin', () => {
     await new Promise(r => setTimeout(r, 600))
     p.stop()
     expect(sent[0][6 + 10]).to.equal('06') // zigzag = angle
+  })
+
+  it('label map: at most 8 characters, and LABELS.md matches the code', () => {
+    const { KNOWN } = require('../dist/labels')
+    for (const [path, k] of Object.entries(KNOWN)) expect(k.label.length, path).to.be.at.most(8)
+    const md = require('fs').readFileSync(require('path').join(__dirname, '..', 'LABELS.md'), 'utf8')
+    const rows = {}
+    for (const m of md.matchAll(/^\| `([^`]+)` \| `([^`]+)` \| (?:`([^`]+)`)? *\|$/gm)) rows[m[1]] = m[3] ? { label: m[2], format: m[3] } : { label: m[2] }
+    expect(rows).to.eql(KNOWN)
+  })
+
+  it('unlabelled items use the map label and format, else the last path segment', () => {
+    const { timers } = require('node:test').mock
+    const sent = []
+    const p = plugin({
+      getSelfPath: () => ({ value: (350 * Math.PI) / 180, meta: { units: 'rad' } }),
+      emit: (_, f) => sent.push(f.split(',').slice(6)),
+      setPluginStatus: () => {},
+    })
+    const label = f => Buffer.from(f.slice(-10).map(h => parseInt(h, 16))).toString().replace(/\0+$/, '')
+    timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 0 })
+    try {
+      p.start({ slots: [
+        { slot: 0, items: [{ path: 'environment.wind.directionTrue' }] },
+        { slot: 1, items: [{ path: 'performance.beatAngle' }] },
+      ] })
+      timers.tick(1000)
+      timers.tick(20)
+      expect(sent.map(label)).to.eql(['TWD', 'BEATANGLE'])
+      expect(sent[0][10]).to.equal('05') // bearing: uvarint 350, not a signed -10
+      expect(sent[1][10]).to.equal('06') // rad without a map entry: signed angle
+    } finally {
+      p.stop()
+      timers.reset()
+    }
   })
 })
