@@ -20,7 +20,7 @@ Per item: `path`, `label` (max 10 characters, upper-cased), `format` (`auto` use
 | speed | float m/s, 0x0C | m/s |
 | angle | signed whole degrees ±180, 0x08 | rad |
 | bearing | whole degrees 0–359, 0x07 | rad |
-| percent | whole %, 0x11 | ratio |
+| percent | whole %, 0x11; negative: unitless float, 0x03 | ratio |
 | temperature | float °C, 0x09 | K |
 | pressure | float Pa, 0x0D | Pa |
 | voltage | float V, 0x10 | V |
@@ -28,6 +28,8 @@ Per item: `path`, `label` (max 10 characters, upper-cased), `format` (`auto` use
 | number | float, unitless 0x03 | anything else |
 
 Missing or non-numeric values are not sent. Unchanged values are resent every 5 s; labels every 10 s.
+
+The message format is described byte by byte in [PGN-126720.md](PGN-126720.md).
 
 ## Defaults
 

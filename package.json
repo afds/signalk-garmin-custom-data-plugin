@@ -25,6 +25,7 @@
     "typescript": "^7.1.2"
   },
   "files": [
+    "PGN-126720.md",
     "index.js",
     "dist"
   ]
