@@ -14,7 +14,7 @@ const CODES: Record<Format, [number, number, (v: number) => number]> = {
   number: [0x03, FLOAT, v => v],
   distance: [0x0a, FLOAT, v => v], // m
   speed: [0x0c, FLOAT, v => v], // m/s
-  angle: [0x08, ZIGZAG, v => { const d = Math.round(deg(v)) % 360; return d > 180 ? d - 360 : d <= -180 ? d + 360 : d }],
+  angle: [0x08, ZIGZAG, v => { const d = Math.round(deg(v)) % 360; return d > 180 ? d - 360 : d < -180 ? d + 360 : d }], // keeps -180
   bearing: [0x07, UVARINT, v => ((Math.round(deg(v)) % 360) + 360) % 360],
   percent: [0x11, UVARINT, v => v * 100], // SK ratio 0..1
   temperature: [0x09, FLOAT, v => v - 273.15], // °C, unscaled

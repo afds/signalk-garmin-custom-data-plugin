@@ -120,6 +120,78 @@ describe('plugin', () => {
     }
   })
 
+  it('when: first matching condition wins, else rotation; missing inputs never match; signOf without ref skips', () => {
+    const { timers } = require('node:test').mock
+    const sent = []
+    const nodes = { status: { value: 'countdown' }, dist: { value: 100 }, polar: { value: 0.9 }, twa: { value: 0.7 } }
+    const p = plugin({ getSelfPath: path => nodes[path], emit: (_, f) => sent.push(f.split(',').slice(6)), setPluginStatus: () => {} })
+    const label = f => Buffer.from(f.slice(-10).map(h => parseInt(h, 16))).toString().replace(/\0+$/, '')
+    timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 0 })
+    try {
+      p.start({ slots: [
+        { slot: 0, items: [
+          { path: 'dist', label: 'DIST', when: "status == 'countdown'" },
+          { path: 'dist', label: 'NOTMISS', when: "NOT(missing == 1)" },
+          { path: 'polar', label: 'POLAR' },
+        ] },
+        { slot: 1, items: [{ path: 'twa', format: 'angle', signOf: 'awa' }] }, // awa missing -> nothing sent
+      ] })
+      timers.tick(1000)
+      expect(sent.map(label)).to.eql(['DIST'])
+      nodes.status.value = 'racing'
+      timers.tick(1000)
+      expect(sent.map(label)).to.eql(['DIST', 'POLAR']) // NOT(missing == 1) must not match
+    } finally {
+      p.stop()
+      timers.reset()
+    }
+  })
+
+  it('per-item staleSeconds, malformed timestamp is stale, relabels after a gap', () => {
+    const { timers } = require('node:test').mock
+    const sent = []
+    const now = 1e12
+    const nodes = {
+      old: { value: 1, timestamp: new Date(now - 60000).toISOString() },
+      bad: { value: 2, timestamp: 'garbage' },
+      gap: { value: 3 },
+    }
+    const p = plugin({ getSelfPath: path => nodes[path], emit: (_, f) => sent.push(f.split(',').slice(6)), setPluginStatus: () => {} })
+    timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now })
+    try {
+      p.start({ slots: [
+        { slot: 0, items: [{ path: 'old', staleSeconds: 0 }] },
+        { slot: 1, items: [{ path: 'bad' }] },
+        { slot: 2, items: [{ path: 'gap' }] },
+      ] })
+      timers.tick(1000)
+      expect(sent.map(f => f[8])).to.eql(['00'])
+      timers.tick(20)
+      expect(sent.map(f => f[8])).to.eql(['00', '02']) // 'bad' never sent
+      delete nodes.gap
+      timers.tick(1000)
+      nodes.gap = { value: 3 }
+      timers.tick(1000)
+      const back = sent.filter(f => f[8] === '02').pop()
+      expect(back[6]).to.equal('05') // label sent again straight after the gap, not 10 s later
+    } finally {
+      p.stop()
+      timers.reset()
+    }
+  })
+
+  it('reports a bad condition with slot and item', () => {
+    let err
+    const p = plugin({ setPluginError: e => { err = e }, setPluginStatus: () => {} })
+    p.start({ slots: [{ slot: 4, items: [{ path: 'a' }, { path: 'b', when: 'x ==' }] }] })
+    p.stop()
+    expect(err).to.match(/Slot 4 item 2 condition/)
+  })
+
+  it('angle keeps -180', () => {
+    expect(encodeFrame(0, -Math.PI, 'angle', null).slice(11, 14)).to.eql([2, 0xe7, 0x02]) // zigzag(-180) = 359
+  })
+
   it('rotates items on wall-clock time', () => {
     expect(currentItem(['a', 'b'], 10, 0)).to.equal('a')
     expect(currentItem(['a', 'b'], 10, 10000)).to.equal('b')

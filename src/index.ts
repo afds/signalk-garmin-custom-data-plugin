@@ -1,7 +1,10 @@
 import { encodeFrame, formatFor, toActisense, Format, FORMATS } from './frame'
+import { parseExpression, extractPaths, ExprNode } from './parser'
+import { evaluate } from './expression'
 
-interface Item { path: string; label?: string; format?: Format | 'auto'; signOf?: string }
-interface Slot { slot: number; rotateSeconds?: number; items: Item[] }
+interface Item { path: string; label?: string; format?: Format | 'auto'; signOf?: string; staleSeconds?: number; when?: string }
+interface Compiled extends Item { cond?: ExprNode; condPaths: string[] }
+interface Slot<I = Item> { slot: number; rotateSeconds?: number; items: I[] }
 interface Options { updateInterval?: number; staleSeconds?: number; slots?: Slot[] }
 
 const LABEL_REFRESH_MS = 10000 // displays powered up later get the label
@@ -36,31 +39,49 @@ export default function (app: any) {
   let timer: ReturnType<typeof setInterval> | undefined
   let state = new Map<number, { label: string; labelAt: number; key: string; sentAt: number }>()
   let pending: ReturnType<typeof setTimeout>[] = []
+  let selected = new Map<number, Compiled>() // last item shown per slot, for `when` hysteresis
 
   // A value whose source stopped updating is not sent, so the display can time the field out.
-  // Nodes without a timestamp count as fresh.
+  // Nodes without a timestamp count as fresh; a malformed timestamp counts as stale.
   function fresh(node: any, now: number, staleMs: number) {
-    return typeof node?.value === 'number' && Number.isFinite(node.value) &&
-      !(staleMs > 0 && node.timestamp && now - Date.parse(node.timestamp) > staleMs)
+    if (typeof node?.value !== 'number' || !Number.isFinite(node.value)) return false
+    if (!(staleMs > 0) || !node.timestamp) return true
+    const t = Date.parse(node.timestamp)
+    return Number.isFinite(t) && now - t <= staleMs
   }
 
-  function tick(slots: Slot[], staleMs: number) {
+  // A condition with any input missing is not eligible: the evaluator would make NOT(missing == x) true.
+  // Condition inputs are not checked for staleness: state paths like navigation.racing.status rarely update.
+  function matches(item: Compiled, slot: number) {
+    if (!item.cond || item.condPaths.some(p => app.getSelfPath(p)?.value == null)) return false
+    return evaluate(item.cond, p => app.getSelfPath(p)?.value, selected.get(slot) === item)
+  }
+
+  function tick(slots: Slot<Compiled>[], staleMs: number) {
     const now = Date.now()
     const frames: string[] = []
     pending = [] // the last tick's sends have all fired by now, see SLOT_SPACING_MS
     for (const s of slots) {
-      const available = s.items
-        .map(item => ({ item, node: app.getSelfPath(item.path) }))
-        .filter(({ node }) => fresh(node, now, staleMs))
-      const current = currentItem(available, s.rotateSeconds, now)
-      if (!current) continue
-      const { item, node } = current
+      // usable = fresh value, and a fresh sign reference if it has one (else it could show the wrong tack)
+      const usable = s.items
+        .map(item => {
+          const ms = (item.staleSeconds ?? staleMs / 1000) * 1000
+          return { item, node: app.getSelfPath(item.path), ref: item.signOf ? app.getSelfPath(item.signOf) : undefined, ms }
+        })
+        .filter(({ item, node, ref, ms }) => fresh(node, now, ms) && (!item.signOf || fresh(ref, now, ms)))
+      // first matching conditional item wins, in config order; otherwise rotate the unconditional ones
+      const current = usable.find(u => matches(u.item, s.slot)) ??
+        currentItem(usable.filter(u => !u.item.cond), s.rotateSeconds, now)
+      if (!current) {
+        state.delete(s.slot) // so the label goes out at once when data comes back
+        selected.delete(s.slot)
+        continue
+      }
+      const { item, node, ref } = current
+      selected.set(s.slot, item)
       let value: number = node.value
       // e.g. target TWA takes the sign of the apparent wind, so it shows on the current tack
-      if (item.signOf) {
-        const ref = app.getSelfPath(item.signOf)
-        if (fresh(ref, now, staleMs)) value = ref.value < 0 ? -Math.abs(value) : Math.abs(value)
-      }
+      if (ref) value = ref.value < 0 ? -Math.abs(value) : Math.abs(value)
       // live meta first: getMetadata may not know units that other plugins publish for non-schema paths
       const format = item.format && item.format !== 'auto'
         ? item.format
@@ -88,7 +109,7 @@ export default function (app: any) {
       type: 'object',
       properties: {
         updateInterval: {
-          type: 'number', title: 'Update interval (ms)', default: 1000, minimum: 500,
+          type: 'number', title: 'Update interval (ms)', default: 1000, minimum: 500, maximum: 5000,
           description: 'How often slots are checked, capped at the shortest rotation period. Garmin displays update at most 5 Hz. Unchanged values are resent every 5 s.',
         },
         staleSeconds: {
@@ -103,7 +124,7 @@ export default function (app: any) {
               slot: { type: 'integer', title: 'Garmin custom data slot (0-18)', minimum: 0, maximum: 18 },
               rotateSeconds: {
                 type: 'number', title: 'Rotate every (s)', default: 10, minimum: 1,
-                description: 'Only used with more than one item. Items whose path has no value are skipped. Slots with the same period and item count rotate together.',
+                description: 'Only used with more than one item without a condition. Items whose path has no fresh value are skipped. Slots with the same period and number of items with values rotate together.',
               },
               items: {
                 type: 'array', title: 'Items (one = fixed, several = alternate)', minItems: 1,
@@ -118,7 +139,15 @@ export default function (app: any) {
                     },
                     signOf: {
                       type: 'string', title: 'Take the sign from path (optional)',
-                      description: 'Sends the value with the sign of this path, e.g. target TWA with environment.wind.angleApparent so it shows on the current tack.',
+                      description: 'Sends the value with the sign of this path, e.g. target TWA with environment.wind.angleApparent so it shows on the current tack. The item is skipped while this path has no fresh value.',
+                    },
+                    staleSeconds: {
+                      type: 'number', title: 'Stale after (s, optional)', minimum: 0,
+                      description: 'Overrides the global setting for this item. 0 = always send the last value.',
+                    },
+                    when: {
+                      type: 'string', title: 'Show when (optional condition)',
+                      description: "Shown instead of the rotation while true; the first matching item wins. Operators: == != > < >= <= BETWEEN(min, max [, hysteresis]) OUTSIDE(...), AND OR NOT ( ), 'deg' converts degrees. A condition whose paths have no value is false. Example: navigation.racing.status == 'countdown'",
                     },
                   },
                 },
@@ -137,16 +166,32 @@ export default function (app: any) {
       const badSlot = slots.find(s => !Number.isInteger(s.slot) || s.slot < 0 || s.slot > 18)
       if (badSlot) return app.setPluginError(`Slot ${badSlot.slot} must be an integer from 0 to 18`)
       const bad = slots.flatMap(s => s.items).find(i =>
-        typeof i?.path !== 'string' || !i.path || (i.signOf !== undefined && typeof i.signOf !== 'string') || (i.format !== undefined && i.format !== 'auto' && !FORMATS.includes(i.format)))
+        typeof i?.path !== 'string' || !i.path || (i.signOf !== undefined && typeof i.signOf !== 'string') || (i.format !== undefined && i.format !== 'auto' && !FORMATS.includes(i.format)) ||
+        (i.staleSeconds !== undefined && !(i.staleSeconds >= 0)) || (i.when !== undefined && typeof i.when !== 'string'))
       if (bad) return app.setPluginError(`Invalid item ${JSON.stringify(bad)}: needs a path and a format of auto, ${FORMATS.join(', ')}`)
-      let interval = props.updateInterval ?? 1000
+      const compiled: Slot<Compiled>[] = []
+      for (const s of slots) {
+        const items: Compiled[] = []
+        for (const [n, i] of s.items.entries()) {
+          if (!i.when?.trim()) { items.push({ ...i, condPaths: [] }); continue }
+          try {
+            const cond = parseExpression(i.when)
+            items.push({ ...i, cond, condPaths: extractPaths(cond) })
+          } catch (e: any) {
+            return app.setPluginError(`Slot ${s.slot} item ${n + 1} condition: ${e?.message ?? e}`)
+          }
+        }
+        compiled.push({ ...s, items })
+      }
+      let interval = Math.min(5000, props.updateInterval ?? 1000) // longer would break the 5 s resend
       for (const slot of slots) {
         if (slot.items.length > 1) interval = Math.min(interval, rotationMs(slot.rotateSeconds))
       }
       const staleMs = (props.staleSeconds ?? 10) * 1000
       state = new Map()
+      selected = new Map()
       timer = setInterval(() => {
-        try { tick(slots, staleMs) } catch (e: any) { app.setPluginError(`Send failed: ${e?.message ?? e}`) }
+        try { tick(compiled, staleMs) } catch (e: any) { app.setPluginError(`Send failed: ${e?.message ?? e}`) }
       }, Math.max(500, interval))
       app.setPluginStatus(`Sending ${slots.length} slot(s): ${slots.map(s => s.slot).join(', ')}`)
     },

@@ -9,12 +9,35 @@ Each entry in **Slots** is one Garmin custom data field (0–18) with one or mor
 
 - one item: the slot always shows that path;
 - several items: the slot alternates between them every `rotateSeconds`. The label changes with the item.
-  Items whose path has no value are skipped.
-  Rotation follows wall-clock time, so slots with the same period and item count switch together (a "group").
+  Items whose path has no fresh value are skipped.
+  Rotation follows wall-clock time, so slots with the same period and the same number of items *with values*
+  switch together (a "group"). A slot skipping a missing item drifts out of step until it is back.
 
 Per item: `path`, `label` (max 10 characters, upper-cased), `format` (`auto` uses the path's units),
-and optionally `signOf`: another path whose sign the value takes. The default target TWA uses
-`environment.wind.angleApparent`, so the target shows on the current tack.
+and optionally:
+- `signOf`: another path whose sign the value takes. The default target TWA uses
+  `environment.wind.angleApparent`, so the target shows on the current tack. The item is skipped while that path has
+  no fresh value, rather than risk showing the wrong tack.
+- `staleSeconds`: overrides the global setting for this item.
+- `when`: a condition. While it is true the item is shown instead of the rotation. The first matching item wins,
+  in config order. With no match, the slot rotates through its items without a condition, or sends nothing if
+  there are none. Same syntax as the GNX Display Preset plugin:
+  `== != > < >= <= BETWEEN(min, max [, hysteresis]) OUTSIDE(...)`, `AND OR NOT ( )`, and `deg` to write degrees.
+  Hysteresis applies while the item is already showing. A condition is false if any of its paths has no value.
+  Condition paths are not checked for staleness.
+
+Example: line distance in the countdown, target TWA upwind, otherwise polar %:
+
+```json
+{ "slot": 0, "items": [
+  { "path": "navigation.racing.distanceStartline", "label": "DIST LINE", "when": "navigation.racing.status == 'countdown'" },
+  { "path": "performance.targetAngle", "label": "TARG TWA", "signOf": "environment.wind.angleApparent",
+    "when": "navigation.racing.status == 'racing' AND environment.wind.angleTrueWater BETWEEN(-90deg, 90deg, 5deg)" },
+  { "path": "performance.polarSpeedRatio", "label": "POLAR %" }
+] }
+```
+
+`BETWEEN(-90deg, 90deg)` treats close reaching as upwind. To tell reaching apart, compare TWA with the target TWA as well.
 
 | format | sent as | SK units |
 |---|---|---|
@@ -31,6 +54,8 @@ and optionally `signOf`: another path whose sign the value takes. The default ta
 
 Missing or non-numeric values are not sent. Unchanged values are resent every 5 s; labels every 10 s.
 A value not updated for `staleSeconds` (default 10, 0 = off) is no longer sent, so the display can time the field out.
+Whether, and when, a Garmin display blanks a field that stops arriving has not been tested.
+A value with a malformed timestamp counts as stale. `updateInterval` is capped at 5 s so the resends keep working.
 Slots are sent 20 ms apart rather than in one burst.
 
 The message format is described byte by byte in [PGN-126720.md](PGN-126720.md).
