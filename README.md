@@ -1,5 +1,8 @@
 # Garmin Custom Data
 
+[![npm version](https://img.shields.io/npm/v/signalk-garmin-custom-data-plugin.svg)](https://www.npmjs.com/package/signalk-garmin-custom-data-plugin)
+[![npm downloads](https://img.shields.io/npm/dm/signalk-garmin-custom-data-plugin.svg)](https://www.npmjs.com/package/signalk-garmin-custom-data-plugin)
+
 Signal K plugin that sends any `vessels.self` path to Garmin custom data fields (GNX 120/130, GMI 20, GPSMAP)
 using Garmin's proprietary PGN 126720.
 
