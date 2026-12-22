@@ -28,5 +28,9 @@
     "PGN-126720.md",
     "index.js",
     "dist"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/afds/signalk-garmin-custom-data-plugin.git"
+  }
 }
