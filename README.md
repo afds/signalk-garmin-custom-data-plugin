@@ -6,6 +6,8 @@
 Signal K plugin that sends any `vessels.self` path to Garmin custom data fields (GNX 120/130, GMI 20, GPSMAP)
 using Garmin's proprietary PGN 126720.
 
+<img src="screenshots/garmin-display.jpg" alt="Three Garmin GNX displays showing custom data fields" width="300">
+
 ## Configuration
 
 Each entry in **Slots** is one Garmin custom data field (0–18) with one or more **items**:

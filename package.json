@@ -14,7 +14,10 @@
     "signalk-category-nmea-2000"
   ],
   "signalk": {
-    "displayName": "Garmin Custom Data"
+    "displayName": "Garmin Custom Data",
+    "screenshots": [
+      "screenshots/garmin-display.jpg"
+    ]
   },
   "license": "Apache-2.0",
   "devDependencies": {
@@ -27,7 +30,8 @@
   "files": [
     "PGN-126720.md",
     "index.js",
-    "dist"
+    "dist",
+    "screenshots"
   ],
   "repository": {
     "type": "git",
