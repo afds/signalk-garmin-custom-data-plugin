@@ -3,7 +3,7 @@ import { parseExpression, extractPaths, ExprNode } from './parser'
 import { evaluate } from './expression'
 import { KNOWN } from './labels'
 
-interface Item { path: string; label?: string; format?: Format | 'auto'; signOf?: string; staleSeconds?: number; when?: string }
+interface Item { path: string; label?: string; format?: Format | 'auto'; signOf?: string; scale?: number; staleSeconds?: number; when?: string }
 interface Compiled extends Item { cond?: ExprNode; condPaths: string[] }
 interface Slot<I = Item> { slot: number; rotateSeconds?: number; items: I[] }
 interface Options { updateInterval?: number; staleSeconds?: number; slots?: Slot[] }
@@ -99,6 +99,8 @@ export default function (app: any) {
       let value: number = node.value
       // e.g. target TWA takes the sign of the apparent wind, so it shows on the current tack
       if (ref) value = ref.value < 0 ? -Math.abs(value) : Math.abs(value)
+      // e.g. 0.001 to show metres as km when the value would not fit the display
+      if (item.scale !== undefined) value *= item.scale
       // live meta first: getMetadata may not know units that other plugins publish for non-schema paths
       const known = KNOWN[item.path]
       const format = item.format && item.format !== 'auto'
@@ -164,6 +166,10 @@ export default function (app: any) {
                       type: 'string', title: 'Take the sign from path (optional)',
                       description: 'Sends the value with the sign of this path, e.g. target TWA with environment.wind.angleApparent so it shows on the current tack. The item is skipped while this path has no fresh value.',
                     },
+                    scale: {
+                      type: 'number', title: 'Multiply value by (optional)',
+                      description: 'For values too big for the display field (it shows 9999 instead). Applied to the Signal K value (SI units) before sending, so 0.001 turns metres into km. Put the unit in the label. Meant for number, distance, speed, pressure and voltage; not for angles or percent.',
+                    },
                     staleSeconds: {
                       type: 'number', title: 'Stale after (s, optional)', minimum: 0,
                       description: 'Overrides the global setting for this item. 0 = always send the last value.',
@@ -196,8 +202,8 @@ export default function (app: any) {
       }
       const bad = slots.flatMap(s => s.items).find(i =>
         typeof i?.path !== 'string' || !i.path || (i.signOf !== undefined && typeof i.signOf !== 'string') || (i.format !== undefined && i.format !== 'auto' && !FORMATS.includes(i.format)) ||
-        (i.staleSeconds !== undefined && !seconds(i.staleSeconds, 0)) || (i.when !== undefined && typeof i.when !== 'string'))
-      if (bad) return app.setPluginError(`Invalid item ${JSON.stringify(bad)}: needs a path; format must be auto, ${FORMATS.join(', ')}; signOf and when must be text; staleSeconds a number >= 0`)
+        (i.scale !== undefined && !(typeof i.scale === 'number' && Number.isFinite(i.scale))) || (i.staleSeconds !== undefined && !seconds(i.staleSeconds, 0)) || (i.when !== undefined && typeof i.when !== 'string'))
+      if (bad) return app.setPluginError(`Invalid item ${JSON.stringify(bad)}: needs a path; format must be auto, ${FORMATS.join(', ')}; signOf and when must be text; scale a number; staleSeconds a number >= 0`)
       const compiled: Slot<Compiled>[] = []
       for (const s of slots) {
         const items: Compiled[] = []

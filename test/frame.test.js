@@ -88,6 +88,26 @@ describe('plugin', () => {
     }
   })
 
+  it('scale multiplies the value before it is sent; a non-number is rejected', () => {
+    const { timers } = require('node:test').mock
+    const sent = []
+    const errors = []
+    const p = plugin({ getSelfPath: () => ({ value: 48829.89 }), emit: (_, f) => sent.push(f), setPluginStatus: () => {}, setPluginError: e => errors.push(e) })
+    timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 1e12 })
+    try {
+      p.start({ slots: [{ slot: 0, items: [{ path: 'x', format: 'number', scale: 0.001 }] }] })
+      timers.tick(1000)
+      const b = sent[0].split(',').slice(6).map(h => parseInt(h, 16))
+      expect(Buffer.from(b.slice(12, 16)).readFloatLE()).to.be.closeTo(48.82989, 1e-4)
+      p.stop()
+      p.start({ slots: [{ slot: 0, items: [{ path: 'x', scale: '0.001' }] }] })
+      expect(errors[0]).to.match(/Invalid item/)
+    } finally {
+      p.stop()
+      timers.reset()
+    }
+  })
+
   it('skips stale values, signs from another path, spaces slots apart', () => {
     const { timers } = require('node:test').mock
     const sent = []

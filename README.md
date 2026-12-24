@@ -23,6 +23,10 @@ and optionally:
 - `signOf`: another path whose sign the value takes. The default target TWA uses
   `environment.wind.angleApparent`, so the target shows on the current tack. The item is skipped while that path has
   no fresh value, rather than risk showing the wrong tack.
+- `scale`: a number the value is multiplied by before sending. The display shows `9999` when a value does not
+  fit its field (seen on the GNX 120 with 48829.89), so scale big values down, e.g. `0.001` to show metres as km,
+  and say so in the label (`DIST KM`). Applied to the Signal K value in SI units; use it with number, distance,
+  speed, pressure and voltage, not angles or percent.
 - `staleSeconds`: overrides the global setting for this item.
 - `when`: a condition. While it is true the item is shown instead of the rotation. The first matching item wins,
   in config order. With no match, the slot rotates through its items without a condition, or sends nothing if
