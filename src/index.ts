@@ -135,7 +135,9 @@ export default function (app: any) {
           description: 'Lets the display time the field out when its source stops. 0 = always send the last value.',
         },
         slots: {
-          type: 'array', title: 'Slots', default: DEFAULT_SLOTS,
+          // No schema `default`: the admin form merges it into saved config by index, which brought back
+          // deleted fields (e.g. `when`). The defaults apply in start() while slots was never saved.
+          type: 'array', title: 'Slots',
           items: {
             type: 'object', required: ['slot', 'items'],
             properties: {

@@ -73,6 +73,9 @@ Each slot shows start-line data before the start (`navigation.racing.timeToStart
 `timeToStart` comes from signalk-racer or the Garmin Race Timer plugin. Without a timer or a start line,
 the slots show the race data.
 
+These apply only until you save a slot configuration; after that, the saved slots are used as they are
+(delete a slot or an item's condition and it stays deleted).
+
 | Slot | Before the start | Otherwise |
 |---|---|---|
 | 0 | DIST LN `navigation.racing.distanceStartline` | POLAR % `performance.polarSpeedRatio` |
