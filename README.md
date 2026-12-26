@@ -18,7 +18,9 @@ such as distance to the start line or polar performance.
   - [signalk-racer](https://github.com/gregw/signalk-racer): start line data and a start timer.
   - [signalk-garmin-race-timer-plugin](https://github.com/afds/signalk-garmin-race-timer-plugin): the start timer
     from a Garmin display. Optional if you use the timer in signalk-racer.
-  - [signalk-polar-performance-plugin](https://github.com/htool/signalk-polar-performance-plugin): polar and target data.
+  - [signalk-polar-performance-plugin](https://github.com/htool/signalk-polar-performance-plugin): polar and target data,
+    calculated from the boat's polar in [signalk-polar-management](https://github.com/Asw1n/signalk-polar-management).
+    Install both.
 
 ## Default slots
 

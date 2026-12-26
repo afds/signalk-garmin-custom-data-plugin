@@ -19,6 +19,7 @@
       "signalk-racer",
       "signalk-garmin-race-timer-plugin",
       "signalk-polar-performance-plugin",
+      "signalk-polar-management",
       "signalk-gnx-display-preset-plugin"
     ],
     "screenshots": [
