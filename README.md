@@ -9,8 +9,7 @@ such as distance to the start line or polar performance.
 
 <img src="screenshots/garmin-display.jpg" alt="Three Garmin GNX displays showing BTC, ETH and S&P 500 prices in custom data fields" width="300">
 
-*It works for any number: these displays show prices from
-[signalk-market-prices-plugin](https://github.com/afds/signalk-market-prices-plugin).*
+*It works for any number: just for fun, these displays show market prices.*
 
 ## Requirements
 

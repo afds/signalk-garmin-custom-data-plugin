@@ -19,8 +19,7 @@
       "signalk-racer",
       "signalk-garmin-race-timer-plugin",
       "signalk-polar-performance-plugin",
-      "signalk-gnx-display-preset-plugin",
-      "signalk-market-prices-plugin"
+      "signalk-gnx-display-preset-plugin"
     ],
     "screenshots": [
       "screenshots/garmin-display.jpg"
